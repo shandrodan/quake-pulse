@@ -1,0 +1,10 @@
+{
+  "format_version": 1,
+  "id": "io.github.shandrodan.quake-pulse",
+  "name": "Quake Pulse",
+  "version": "0.1.0",
+  "api_version": "27.14.0",
+  "description": "The planet earthquakes, live, as ripples on a world strip",
+  "author": "shandrodan",
+  "heap_size_kib": 320
+}

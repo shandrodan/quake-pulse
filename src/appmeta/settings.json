@@ -1,0 +1,50 @@
+{
+  "format_version": 1,
+  "version": 1,
+  "fields": {
+    "min_alert_mag": {
+      "type": "enum",
+      "label": "Alert for quakes of magnitude",
+      "description": "Anywhere in the world: a quake at or above this flashes the screen and blinks the LEDs.",
+      "default": "6.0",
+      "options": [
+        {
+          "value": "5.0",
+          "label": "M5.0 and up"
+        },
+        {
+          "value": "6.0",
+          "label": "M6.0 and up"
+        },
+        {
+          "value": "7.0",
+          "label": "M7.0 and up"
+        }
+      ]
+    },
+    "location": {
+      "type": "geolocation",
+      "label": "Your location",
+      "description": "Needed for near-me alerts only. Set it to a fixed place on the web page (auto gives no coordinates).",
+      "default": {
+        "mode": "auto",
+        "name": "Not set"
+      }
+    },
+    "near_km": {
+      "type": "integer",
+      "label": "Near-me radius, km",
+      "description": "Quakes of M4.0 and up within this distance of your location flash the screen.",
+      "default": 300,
+      "min": 50,
+      "max": 2000,
+      "step": 50
+    },
+    "zoom": {
+      "type": "boolean",
+      "label": "Zoom into the map",
+      "description": "Fly from the world map to each quake. Off: cut straight to the close-up.",
+      "default": true
+    }
+  }
+}

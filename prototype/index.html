@@ -1,0 +1,333 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BUSY Bar Prototype</title>
+<!--
+  BUSY Bar screen prototype. Spec and rules: PROTOTYPE.md (Home Repo root).
+  Copy to apps/<app>/prototype/index.html, edit STATES at the bottom, open it in a browser.
+  Draw only in device pixels: front 72×16 (RGB LEDs), back 160×80 (16 greys, right 12 px = status bar).
+-->
+<style>
+  :root { --page: #0b0b0b; --text: #cfcfcf; --muted: #7a7a7a; --warn: #ffb000; --edge: #1c1c1c; }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 24px 16px; background: var(--page); color: var(--muted);
+         font: 13px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; }
+  h1 { margin: 0 0 24px; font-size: 14px; font-weight: 600; color: var(--text); }
+  .state { margin: 0 0 40px; }
+  .state h2 { margin: 0 0 10px; font-size: 13px; font-weight: 600; color: var(--text); }
+  .row { display: flex; flex-wrap: wrap; gap: 24px; align-items: flex-start; }
+  .screen { max-width: 100%; }
+  .bezel { display: inline-block; max-width: 100%; padding: 16px; background: #000;
+           border: 1px solid var(--edge); border-radius: 12px; }
+  canvas { display: block; max-width: 100%; height: auto; }
+  .meta { margin-top: 6px; }
+  .warn { color: var(--warn); }
+</style>
+</head>
+<body>
+<h1 id="title">BUSY Bar prototype</h1>
+<main id="states"></main>
+
+<script>
+// ---------- Device spec (do not change: these are the hardware) ----------
+const SPEC = {
+  front: { w: 72, h: 16, cell: 10, dot: 8, radius: 2, offLed: "#0c0c0c", litLimit: 0.30 },
+  back:  { w: 160, h: 80, cell: 4, levels: 16, statusBar: 12 },
+};
+
+// Firmware fonts by line height (px). Browser fonts only approximate the firmware's bitmap fonts:
+// the layout is right, the glyph shapes are not. Exact letterforms need pixel-art type (PROTOTYPE.md Rule 3).
+const FONTS = {
+  tiny:        { px: 6,  css: "600 6px ui-monospace, monospace" },
+  small:       { px: 9,  css: "500 9px ui-monospace, monospace" },
+  normal:      { px: 11, css: "500 11px ui-monospace, monospace" },
+  condensed:   { px: 11, css: "500 11px 'Arial Narrow', ui-monospace, monospace" },
+  bold:        { px: 11, css: "800 11px ui-monospace, monospace" },
+  superscript: { px: 11, css: "500 8px ui-monospace, monospace" },
+  global:      { px: 11, css: "500 11px system-ui, sans-serif" },
+  large:       { px: 13, css: "700 13px ui-monospace, monospace" },
+  extra_large: { px: 14, css: "800 14px ui-monospace, monospace" }, // caps and digits only
+};
+
+// ---------- Drawing surface in device pixels ----------
+function surface(kind) {
+  const s = SPEC[kind];
+  const canvas = document.createElement("canvas");
+  canvas.width = s.w; canvas.height = s.h;
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  ctx.imageSmoothingEnabled = false;
+  ctx.fillStyle = "#000000"; // Rule 1: the background is unlit
+  ctx.fillRect(0, 0, s.w, s.h);
+
+  const api = {
+    kind, w: s.w, h: s.h, ctx,
+    // Drawable width: the back screen loses its right 12 px to the firmware status bar.
+    appW: kind === "back" ? s.w - s.statusBar : s.w,
+
+    px(x, y, color) { ctx.fillStyle = color; ctx.fillRect(x | 0, y | 0, 1, 1); },
+
+    rect(x, y, w, h, color) { ctx.fillStyle = color; ctx.fillRect(x | 0, y | 0, w | 0, h | 0); },
+
+    // Crisp text: rendered with an alpha threshold, so there's no anti-aliasing (LEDs are on or off).
+    // align: "left" | "center" | "right". y is the top of the line box.
+    text(str, x, y, { font = "small", color = "#FFFFFFFF", align = "left" } = {}) {
+      const f = FONTS[font];
+      const tmp = document.createElement("canvas");
+      tmp.width = s.w; tmp.height = s.h;
+      const t = tmp.getContext("2d");
+      t.font = f.css; t.textBaseline = "top"; t.textAlign = align; t.fillStyle = "#fff";
+      t.fillText(str, x, y + Math.max(0, Math.round((f.px - parseInt(f.css.match(/(\d+)px/)[1], 10)) / 2)));
+      const d = t.getImageData(0, 0, s.w, s.h).data;
+      ctx.fillStyle = color;
+      for (let i = 0; i < d.length; i += 4) {
+        if (d[i + 3] >= 128) ctx.fillRect((i / 4) % s.w, Math.floor(i / 4 / s.w), 1, 1);
+      }
+    },
+
+    // Width in device pixels, for checking that text fits (the firmware uses measure() from busy-lib).
+    measure(str, font = "small") { ctx.font = FONTS[font].css; return Math.ceil(ctx.measureText(str).width); },
+
+    // Pixel art from a string grid: "." = off, any other char = a key in the palette.
+    sprite(rows, x, y, palette) {
+      rows.forEach((row, j) => [...row].forEach((ch, i) => {
+        if (ch !== "." && palette[ch]) api.px(x + i, y + j, palette[ch]);
+      }));
+    },
+
+    // Image (PNG pixel art from src/images/). Draws at 1:1, no smoothing.
+    image(img, x, y) { ctx.drawImage(img, x | 0, y | 0); },
+  };
+  return api;
+}
+
+// ---------- LED / OLED preview ----------
+function preview(kind, draw, t) {
+  const s = SPEC[kind];
+  const src = surface(kind);
+  draw(src, t);
+  const data = src.ctx.getImageData(0, 0, s.w, s.h).data;
+
+  const out = document.createElement("canvas");
+  out.width = s.w * s.cell; out.height = s.h * s.cell;
+  out.setAttribute("role", "img");
+  out.setAttribute("aria-label", `${kind} screen ${s.w}×${s.h}`);
+  const o = out.getContext("2d");
+  o.fillStyle = "#000"; o.fillRect(0, 0, out.width, out.height);
+
+  let lit = 0, statusBarTouched = 0;
+  for (let y = 0; y < s.h; y++) for (let x = 0; x < s.w; x++) {
+    const i = (y * s.w + x) * 4;
+    let r = data[i], g = data[i + 1], b = data[i + 2];
+    const on = r + g + b > 0;
+    if (on) lit++;
+
+    if (kind === "front") {
+      // RGB LED: a rounded dot per pixel; unlit LEDs show as a faint grid (?grid=0 hides it).
+      const color = on ? `rgb(${r},${g},${b})` : (SHOW_GRID ? s.offLed : null);
+      if (!color) continue;
+      const pad = (s.cell - s.dot) / 2;
+      o.fillStyle = color; o.beginPath();
+      o.roundRect(x * s.cell + pad, y * s.cell + pad, s.dot, s.dot, s.radius); o.fill();
+    } else {
+      // OLED: continuous pixels, quantized to 16 grey levels (0, 17, 34 … 255).
+      const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      const v = Math.round(lum / 17) * 17;
+      if (x >= s.w - s.statusBar && on) statusBarTouched++;
+      if (v === 0) continue;
+      o.fillStyle = `rgb(${v},${v},${v})`;
+      o.fillRect(x * s.cell, y * s.cell, s.cell, s.cell);
+    }
+  }
+
+  if (kind === "back") {
+    // Mark the firmware status bar (not part of the app's canvas).
+    o.strokeStyle = "#3a3a3a"; o.setLineDash([4, 4]); o.lineWidth = 1;
+    const sx = (s.w - s.statusBar) * s.cell + 0.5;
+    o.strokeRect(sx, 0.5, s.statusBar * s.cell - 1, out.height - 1);
+  }
+
+  const total = s.w * s.h;
+  const pct = lit / total;
+  const meta = document.createElement("div");
+  meta.className = "meta";
+  const notes = [`${kind} ${s.w}×${s.h}`, `lit ${(pct * 100).toFixed(1)}% (${lit}/${total})`];
+  if (kind === "front" && pct > s.litLimit) notes.push(`<span class="warn">over the ${s.litLimit * 100}% resting limit</span>`);
+  if (statusBarTouched) notes.push(`<span class="warn">${statusBarTouched} px drawn in the status bar</span>`);
+  meta.innerHTML = notes.join(" · ");
+  return { out, meta };
+}
+
+const params = new URLSearchParams(location.search);
+const SHOW_GRID = params.get("grid") !== "0";
+
+function mount(states) {
+  const root = document.getElementById("states");
+  states.forEach((st) => {
+    const sec = document.createElement("section");
+    sec.className = "state";
+    sec.innerHTML = `<h2>${st.name}</h2>`;
+    const row = document.createElement("div");
+    row.className = "row";
+    sec.append(row);
+    root.append(sec);
+
+    const slots = ["front", "back"].filter((k) => st[k]).map((kind) => {
+      const wrap = document.createElement("div");
+      wrap.className = "screen";
+      const bezel = document.createElement("div");
+      bezel.className = "bezel";
+      wrap.append(bezel);
+      row.append(wrap);
+      return { kind, wrap, bezel };
+    });
+
+    const paint = (t) => slots.forEach(({ kind, wrap, bezel }) => {
+      const { out, meta } = preview(kind, st[kind], t);
+      bezel.replaceChildren(out);
+      wrap.querySelector(".meta")?.remove();
+      wrap.append(meta);
+    });
+
+    paint(0);
+    // Motion: fps defaults to 3.5, the device's full-frame JS redraw rate. Higher only for .anim previews.
+    if (st.animate) {
+      const fps = st.fps ?? 3.5;
+      const start = performance.now();
+      setInterval(() => paint(performance.now() - start), 1000 / fps);
+    }
+  });
+}
+
+// ---------- Quake Pulse: edit below ----------
+// Mirrors src/main.ts as built. Land: 72x16 bitmap (same as MAP_ROWS). Quakes below are the fixtures from test/screens.mjs.
+const LAND = [
+"....##......###..#####....######.........#.......###################....",
+"...##############...#.#...#..........##################################.",
+".........################.........##..###########################..#....",
+"...........#############............######.###.################.........",
+"............#########..............#....######.#############.#..........",
+"..............###..#..............##########################............",
+"...............##.#..............##########.####...##..##...............",
+".....................#...........############......#.....#..............",
+"....................######............#######..........##...............",
+"....................#########.........######................#..##.......",
+".....................#######..........######..................#.#.......",
+"......................######...........####..#.............#######......",
+"......................####.............###.................########.....",
+".....................###...............................................#",
+".....................##.................................................",
+"........................................................................",
+];
+const RED = "#FF2020FF", ORANGE = "#FF8000FF", YELLOW = "#FFD000FF", WHITE = "#FFFFFFFF", GREY = "#888888FF", SOFT = "#CCCCCCFF", BLACK = "#000000FF";
+const NOW = 0; // minutes ago are given per quake
+const QUAKES = [ // newest first: [mag, place, minutes ago, lon, lat, depth]
+  [5.8, "35 km NE of Hanamaki, Japan", 12, 141.6, 39.7, 35],
+  [4.6, "10 km SW of Ridgecrest, California", 95, -117.6, 35.5, 8],
+  [4.9, "60 km N of Antofagasta, Chile", 300, -70.4, -23.6, 70],
+  [5.1, "12 km E of Sindirgi, Turkiye", 660, 28.3, 39.5, 12],
+  [4.8, "40 km NW of Kathmandu, Nepal", 1200, 85.2, 27.9, 14],
+  [4.5, "5 km S of Pahala, Hawaii", 900, -155.5, 19.2, 5],
+];
+const BIG = [6.4, "Kuril Islands, Russia", 2, 152.0, 45.0, 10];
+const FX = (lon) => Math.floor((lon + 180) / 360 * 72);
+const FY = (lat) => Math.floor((75 - lat) / 135 * 16);
+const magColor = (m) => m >= 6 ? RED : m >= 5 ? ORANGE : YELLOW;
+const fade = (c, min) => c.slice(0, 7) + (min < 60 ? "FF" : min < 360 ? "B3" : "66");
+const region = (p) => { const i = p.indexOf(" of "); const t = i >= 0 ? p.slice(i + 4) : p; const parts = t.split(","); return parts[parts.length - 1].trim().toUpperCase(); };
+
+// Land as merged rectangles, as in src/main.ts: one per run, extended down while the run repeats.
+function landRects() {
+  const done = []; let open = new Map();
+  for (let r = 0; r <= 16; r++) {
+    const runs = new Map();
+    if (r < 16) { let c = 0; while (c < 72) { if (LAND[r][c] === "#") { let e = c; while (e < 72 && LAND[r][e] === "#") e++; runs.set(c + ":" + e, [c, e]); c = e; } else c++; } }
+    const next = new Map();
+    for (const [k, [a, b]] of runs) { const p = open.get(k); next.set(k, p ? { x: p.x, y: p.y, w: p.w, h: p.h + 1 } : { x: a, y: r, w: b - a, h: 1 }); }
+    for (const [k, rect] of open) if (!runs.has(k)) done.push(rect);
+    open = next;
+  }
+  return done;
+}
+const LAND_RECTS = landRects();
+
+// Map view. ripple: ms since the ripple started (null = none); selected: index into QUAKES (null = none).
+function mapView(s, opts = {}) {
+  LAND_RECTS.forEach((r) => s.rect(r.x, r.y, r.w, r.h, "#181818FF"));
+  QUAKES.forEach(([mag, , min, lon, lat]) => {
+    const x = FX(lon), y = FY(lat), c = fade(magColor(mag), min);
+    if (mag >= 6) s.rect(x - 1, y - 1, 3, 3, c);
+    else if (mag >= 5) s.rect(x, y, 2, 2, c);
+    else s.px(x, y, c);
+  });
+  if (opts.ripple != null) {
+    const step = Math.min(3, Math.floor(opts.ripple / 300)), r = 1 + step, x0 = FX(opts.rx) - r, y0 = FY(opts.ry) - r, span = 2 * r + 1;
+    const c = step < 2 ? WHITE : "#FFFFFF66";
+    s.rect(x0, y0, span, 1, c); s.rect(x0, y0 + span - 1, span, 1, c); s.rect(x0, y0, 1, span, c); s.rect(x0 + span - 1, y0, 1, span, c);
+  }
+  if (opts.selected != null) {
+    const [, , , lon, lat] = QUAKES[opts.selected], x = FX(lon), y = FY(lat);
+    s.rect(x - 2, y - 2, 6, 1, WHITE); s.rect(x - 2, y + 3, 6, 1, WHITE); s.rect(x - 2, y - 2, 1, 6, WHITE); s.rect(x + 3, y - 2, 1, 6, WHITE);
+  }
+}
+// Card: magnitude in its colour, region in grey.
+function card(s, q) {
+  s.text(`M${q[0].toFixed(1)}`, 1, 2, { font: "bold", color: magColor(q[0]) });
+  s.text(region(q[1]).slice(0, 8), 31, 3, { font: "small", color: GREY });
+}
+// Resting alert frame: black, magnitude in red, place (or distance) in grey.
+function alertCard(s, label) {
+  s.text("M6.4", 2, 2, { font: "bold", color: RED });
+  s.text(label, 31, 3, { font: "small", color: GREY });
+}
+// Flash: full orange for 2 s, magnitude centred in black.
+function flash(s) { s.rect(0, 0, 72, 16, ORANGE); s.text("M6.4", 36, 2, { font: "bold", color: BLACK, align: "center" }); }
+// List: bars oldest on the left; selected one full brightness, the rest dim.
+function listView(s, sel) {
+  const recent = QUAKES.slice(0, 10);
+  recent.forEach((q, idx) => { const i = recent.length - 1 - idx, h = Math.min(14, Math.max(2, Math.round((q[0] - 2.5) * 3))); s.rect(1 + i * 7, 16 - h, 4, h, magColor(q[0]).slice(0, 7) + (idx === sel ? "FF" : "66")); });
+}
+// Offline: the dim map with a black band and grey OFFLINE centred.
+function offline(s) { mapView(s); s.rect(0, 3, 72, 11, BLACK); s.text("OFFLINE", 36, 4, { font: "small", color: GREY, align: "center" }); }
+// Back: four rows, header, footer 7 px below the last row. Selected row white, others grey.
+function back(s, sel) {
+  s.text("QUAKE PULSE", 2, 1, { font: "bold", color: WHITE });
+  s.text("LIVE", 112, 3, { font: "small", color: SOFT });
+  const first = sel == null ? 0 : Math.min(Math.max(0, sel - 3), Math.max(0, QUAKES.length - 4));
+  for (let i = 0; i < 4; i++) {
+    const idx = first + i, q = QUAKES[idx]; if (!q) continue;
+    const y = 14 + i * 12, hi = sel != null, isSel = hi && idx === sel;
+    const mc = hi ? (isSel ? WHITE : GREY) : magColor(q[0]), pc = hi ? (isSel ? WHITE : GREY) : SOFT, rc = isSel ? WHITE : GREY;
+    s.text(`M${q[0].toFixed(1)}`, 2, y, { font: "small", color: mc });
+    s.text(region(q[1]).slice(0, 14), 26, y, { font: "small", color: pc });
+    s.text(`${q[2] < 60 ? q[2] + " MIN" : Math.round(q[2] / 60) + " H"}`, 96, y, { font: "small", color: rc });
+    s.text(`${q[5]} KM`, 124, y, { font: "small", color: rc });
+  }
+  s.text("24 H: 6 QUAKES M4.5+   NEAR ME OFF", 2, 66, { font: "small", color: GREY });
+}
+// The 300 ms storyboard of a new quake's ripple (held map, 4 frames, 1.2 s).
+const RIPPLE_STATES = [0, 300, 600, 900].map((ms) => ({
+  name: `Storyboard: ripple at ${ms} ms`,
+  front(s) { mapView(s, { ripple: ms, rx: 152.0, ry: 45.0 }); },
+}));
+
+const STATES = [
+  { name: "Front / map (live, 6 s of the 9 s cycle): magnitude colour, age fade", front(s) { mapView(s); } },
+  { name: "Front / card (latest quake, 3 s): magnitude colour, grey place", front(s) { s.rect(0, 0, 72, 16, BLACK); card(s, QUAKES[0]); } },
+  { name: "Front / wheel selected: ring on the map, then named on the card", front(s) { mapView(s, { selected: 0 }); } },
+  { name: "Front / list (OK): bars by magnitude, selected full brightness", front(s) { listView(s, 0); } },
+  { name: "Front / alert 0-2 s: orange flash", front(s) { flash(s); } },
+  { name: "Front / alert 2-6 s: resting frame on black (magnitude red, place)", front(s) { alertCard(s, "RUSSIA"); } },
+  { name: "Front / alert near: distance instead of place", front(s) { alertCard(s, "230 KM"); } },
+  ...RIPPLE_STATES,
+  { name: "Front / offline: dim map, OFFLINE grey centred", front(s) { offline(s); } },
+  { name: "Front / loading", front(s) { s.text("--", 1, 2, { font: "bold", color: GREY }); s.text("LOADING", 31, 3, { font: "small", color: GREY }); } },
+  { name: "Back / list, nothing selected (live)", back(s) { back(s, null); } },
+  { name: "Back / wheel selected: 4 rows, selected row white", back(s) { back(s, 4); } },
+];
+
+mount(STATES.map((st) => ({ ...st, front: st.front ?? (() => {}), back: st.back })));
+</script>
+</body>
+</html>

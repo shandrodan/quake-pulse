@@ -1,2 +1,99 @@
-# quake-pulse
-Live earthquakes on a world map. It zooms in to each one and sends waves out as far as people would feel it.
+# Quake Pulse
+
+The planet's earthquakes, live, on a 72x16 map of the world. Recent quakes pulse where they happened; then the camera
+flies into the map to one of them and sends waves out from the epicentre, as far as people would feel them. A big one (M6 or more by default,
+anywhere) sweeps the screen red and blinks the LEDs. With a fixed location set, quakes of M4 and up near you alert too.
+
+Data: USGS earthquake feeds (no key): the past hour at M2.5+ for alerts, the past day at M4.5+ for the map.
+
+## What the front shows
+
+The live view tours every quake of the day in turn, newest to oldest, then round again, one quake about every
+16 s. Back, OK or an alert carry on with the next quake rather than starting over; a new quake is visited next. Each
+visit:
+
+1. **World** (5 s): every quake of the day as a dot, the recent ones pulsing. In the last half second four marks close
+   on the quake the camera will visit.
+2. **Zoom in** (0.9 s): the camera dives from the world to the epicentre in 18 frames. The quake's LED stays lit the
+   whole way, the other quakes ride along and fade, and the coast sharpens as it nears.
+3. **Reach** (6 s): the land around the quake at 25 km per LED, the magnitude, waves running out to the felt edge, and
+   that distance in km. The scale never changes, so a bigger quake looks bigger.
+4. **Place** (3 s): magnitude and the town USGS measures from, with the country under it (a long town name takes both
+   lines), and a ruler of light along the bottom (full at 2000 km). Quakes with no town show the region.
+5. **Zoom out** (1 s): the map comes back for a moment, then the camera pulls up to the world, faster than it dived.
+
+The camera builds its frames before it flies, about 3 s of work for the bar. The live view does this during the world
+view. An alert, or a quake picked with the wheel, shows the target marks until the frames are ready.
+
+The back screen gives the exact position in words, for example "35 KM NE OF HANAMAKI".
+
+The felt distance is a rough estimate from magnitude and depth (Allen, Wald and Worden 2012), with its cut-off picked
+against USGS felt reports. Single quakes can be felt half or several times as far. See `docs/PROJECT.md`.
+
+## Controls
+
+| Control | Action |
+| --- | --- |
+| Wheel turn | Step through the day's quakes, marked on the world. After 1.2 s without a turn, zoom in to that quake. |
+| OK | Toggle the list view: the last ten quakes as bars, the newest on the right. |
+| Start | Zoom to the newest quake now and play its waves, then refresh both feeds. |
+| Back | Back to the live view; from a close-up the camera pulls out to the world. From the live view, Back quits. |
+
+## Settings
+
+- **Alert for quakes of magnitude**: M5.0, M6.0 (default) or M7.0 and up, anywhere in the world.
+- **Your location**: needed for near-me alerts only. Set it to a fixed place with coordinates in the web UI. The
+  `auto` mode gives no coordinates, so near-me alerts stay off until you set a fixed place.
+- **Near-me radius, km**: default 300. Near-me alerts need M4.0 or more.
+- **Zoom into the map**: on by default. Off cuts straight between the world and the close-up, with no camera and no marks.
+  If the switch is missing after updating an earlier install, reset the app's settings once.
+
+## Run and debug
+
+### On Linux, or without a device: mockbar
+
+```sh
+npm test                    # build, then the app's tests against mockbar (fake USGS feeds, fake clock)
+```
+
+mockbar draws animations as an empty box, so judge the screens on the emulator (`screenshots/emulator-*`).
+`<cli> record` drops the zoom frames (it steps the bar's clock); read the live screen instead, as
+`screenshots/emulator-zoom.gif` was made.
+
+### Animations and land data
+
+```sh
+node tools/build-anims.mjs [--preview]      # src/animations/*.anim (waves, world pulses, wheel glow, landing marks)
+node tools/build-land.mjs <land-50m.json>   # src/land.ts; the source URL is in the script
+```
+
+### On BUSY Bar Emulator (macOS or Windows)
+
+`<cli>` is `~/.busy-emulator/bin/busy-emulator` on macOS. A folder the emulator did not create needs `<cli> trust .` once.
+
+```sh
+<cli> dev --once --bundle   # build, install and start the app
+<cli> logs --since-run      # console output and why the app ended
+<cli> screenshot --scale 8  # front screen; --back for the back screen
+<cli> press ok|start|back|up|down
+<cli> time advance 3m       # let the poll timers run
+<cli> stop
+```
+
+### On a BUSY Bar
+
+```sh
+npm run typecheck
+npm run build && npm run app:install && npm run app:run
+npm run app:stop
+```
+
+## Layout
+
+- `src/main.ts`: the app: feeds, scenes, controls.
+- `src/reach.ts`: the felt-distance estimate and the colours by magnitude.
+- `src/bitmaps.ts`: the front's backgrounds (world, ruler, bars). `src/camera.ts`: the map at any point of a zoom. `src/land.ts`: generated land, on two grids.
+- `src/animations/`: generated by `tools/build-anims.mjs`.
+- `src/appmeta/settings.json`: the settings above.
+- `test/`: behaviour, feed parser, draw refusals, reach model.
+- `docs/PROJECT.md`: the spec and the decisions taken while building it.
